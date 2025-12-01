@@ -1,0 +1,342 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>⚡ Real-Time Route Optimizer</title>
+    
+    <link rel="stylesheet" href="https://unpkg.com/leaflet/dist/leaflet.css" />
+    
+    <style>
+        :root {
+            --primary-color: #007bff;
+            --secondary-color: #28a745;
+            --background-light: #f8f9fa;
+            --text-dark: #343a40;
+            --shadow: 0 4px 6px rgba(0, 0, 0, 0.1);
+        }
+        body {
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            margin: 0;
+            padding: 0;
+            background-color: var(--background-light);
+            color: var(--text-dark);
+            display: flex;
+            min-height: 100vh;
+        }
+        #sidebar {
+            width: 350px;
+            padding: 20px;
+            background-color: white;
+            box-shadow: var(--shadow);
+            overflow-y: auto;
+            /* FINAL FIX 1: Use a very high Z-INDEX for the sidebar */
+            position: relative; 
+            z-index: 999; 
+        }
+        #map-container {
+            flex-grow: 1;
+            /* Ensure map is the lowest layer */
+            z-index: 1; 
+        }
+        #map {
+            height: 100%;
+            width: 100%;
+        }
+        
+        h1 {
+            color: var(--primary-color);
+            margin-top: 0;
+            border-bottom: 2px solid var(--primary-color);
+            padding-bottom: 10px;
+        }
+        .control-group, .traffic-controls {
+            margin-bottom: 25px;
+            padding: 15px;
+            border: 1px solid #ccc;
+            border-radius: 8px;
+            background-color: #fff;
+            position: relative;
+            /* FINAL FIX 2: Ensure inner controls are layered highest */
+            z-index: 1000; 
+        }
+        label, button {
+            display: block;
+            margin-bottom: 8px;
+        }
+        /* Style for the new input fields */
+        input[type="text"] {
+            width: 95%;
+            padding: 10px;
+            border: 1px solid #ced4da;
+            border-radius: 4px;
+            margin-bottom: 10px;
+            position: relative;
+            z-index: 1001; 
+        }
+        /* Style for the new location list */
+        #locationList {
+            margin-top: 15px;
+            font-size: 0.9em;
+            padding: 10px;
+            border: 1px solid #e9ecef;
+            border-radius: 4px;
+            background-color: #f1f1f1;
+        }
+        #locationList strong {
+            display: block;
+            margin-bottom: 5px;
+            color: var(--primary-color);
+        }
+        #locationList ul {
+            list-style: none;
+            padding: 0;
+            margin: 0;
+        }
+        #locationList li {
+            margin-bottom: 5px;
+        }
+        /* ... (rest of the existing CSS styles) ... */
+        button {
+            background-color: var(--secondary-color);
+            color: white;
+            padding: 10px 15px;
+            border: none;
+            border-radius: 4px;
+            cursor: pointer;
+            transition: background-color 0.3s;
+        }
+        button:hover {
+            background-color: #218838;
+        }
+        .traffic-controls button {
+            background-color: #dc3545;
+            margin-bottom: 5px;
+        }
+        .traffic-controls button:nth-child(even) {
+            background-color: #ffc107;
+        }
+        #results {
+            padding: 15px;
+            border-radius: 8px;
+            background-color: #e9ecef;
+            min-height: 100px;
+        }
+        .route-info {
+            font-size: 1.1em;
+            margin-bottom: 10px;
+        }
+        .route-path {
+            font-weight: bold;
+            color: var(--primary-color);
+        }
+        .traffic-state {
+            margin-top: 15px;
+            padding: 10px;
+            border-top: 1px dashed #adb5bd;
+            font-size: 0.9em;
+        }
+    </style>
+</head>
+<body>
+
+    <div id="sidebar">
+        <h1>⚡ Route Optimizer</h1>
+
+        <div class="control-group">
+            <h2>Route Planner</h2>
+            
+            <label for="startNodeInput">Start Location (ID: e.g., A):</label>
+            <input type="text" id="startNodeInput" value="A" placeholder="Enter Node ID (e.g., A)" maxlength="1">
+
+            <label for="endNodeInput">End Location (ID: e.g., Z):</label>
+            <input type="text" id="endNodeInput" value="Z" placeholder="Enter Node ID (e.g., Z)" maxlength="1">
+            
+            <div id="locationList">
+                <strong>Available Locations:</strong>
+            </div>
+
+            <button onclick="findRoute()">Find Optimal Route</button>
+        </div>
+
+        <div class="traffic-controls">
+            <h2>Simulate Real-Time Traffic</h2>
+            <p>Run optimization after updating traffic to see the route change.</p>
+            <button onclick="simulateTraffic('heavy')">🚨 Simulate Heavy Congestion (D $\to$ Z)</button>
+            <button onclick="simulateTraffic('clear')">✅ Clear Congestion (D $\to$ Z)</button>
+            <button onclick="simulateTraffic('random')">🌀 Randomize All Traffic</button>
+        </div>
+
+        <div id="results">
+            <p>Enter node IDs (A, B, C, etc.) above and click 'Find Optimal Route'.</p>
+        </div>
+    </div>
+
+    <div id="map-container">
+        <div id="map"></div>
+    </div>
+
+    <script src="https://unpkg.com/leaflet/dist/leaflet.js"></script>
+
+    <script>
+        const API_URL = 'http://127.0.0.1:5000';
+        const resultsDiv = document.getElementById('results');
+        const locationListDiv = document.getElementById('locationList');
+        let map;
+        let routeLayer;
+        let markerLayer;
+        
+        // Define JS constants for colors
+        const primaryColor = '#007bff';
+        const secondaryColor = '#28a745';
+
+        // --- Map Initialization ---
+        function initMap() {
+            map = L.map('map').setView([40.75, -74.00], 13); 
+
+            L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+                attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'
+            }).addTo(map);
+
+            routeLayer = L.layerGroup().addTo(map);
+            markerLayer = L.layerGroup().addTo(map);
+        }
+
+        // --- Utility Functions ---
+        async function fetchNodes() {
+            try {
+                const response = await fetch(`${API_URL}/nodes`);
+                if (!response.ok) {
+                    throw new Error(`HTTP error! status: ${response.status}`);
+                }
+                const nodes = await response.json();
+                
+                let listHtml = '<strong>Available Locations:</strong><ul>';
+                
+                nodes.forEach(node => {
+                    listHtml += `<li><span style="color: var(--primary-color); font-weight: bold;">${node.id}</span>: ${node.name}</li>`;
+                });
+
+                listHtml += '</ul>';
+                
+                locationListDiv.innerHTML = listHtml;
+                
+            } catch (error) {
+                resultsDiv.innerHTML = `<p style="color:red;">Error: Could not load nodes. Is the Flask server running? Check console for details.</p>`;
+                console.error('Error fetching nodes:', error);
+            }
+        }
+
+        function drawRouteOnMap(coords, pathIds) {
+            routeLayer.clearLayers();
+            markerLayer.clearLayers();
+
+            if (coords.length < 2) return;
+
+            const latLons = coords.map(c => [c.lat, c.lon]);
+            // FIX: Replaced var_primary_color with the defined JS constant primaryColor
+            const polyline = L.polyline(latLons, { color: primaryColor, weight: 6, opacity: 0.8 }).addTo(routeLayer);
+            
+            map.fitBounds(polyline.getBounds());
+
+            const startIcon = L.icon({ iconUrl: 'https://unpkg.com/leaflet/dist/images/marker-icon-green.png', iconSize: [25, 41], iconAnchor: [12, 41] });
+            const endIcon = L.icon({ iconUrl: 'https://unpkg.com/leaflet/dist/images/marker-icon-red.png', iconSize: [25, 41], iconAnchor: [12, 41] });
+
+            const startMarker = L.marker([coords[0].lat, coords[0].lon], { title: coords[0].name, icon: startIcon }).addTo(markerLayer);
+            const endMarker = L.marker([coords[coords.length - 1].lat, coords[coords.length - 1].lon], { title: coords[coords.length - 1].name, icon: endIcon }).addTo(markerLayer);
+
+            startMarker.bindPopup(`<b>START:</b> ${coords[0].name} (${pathIds[0]})`).openPopup();
+            endMarker.bindPopup(`<b>END:</b> ${coords[coords.length - 1].name} (${pathIds[pathIds.length - 1]})`);
+
+            for (let i = 1; i < coords.length - 1; i++) {
+                L.circleMarker([coords[i].lat, coords[i].lon], { radius: 5, color: 'purple', fillColor: 'purple', fillOpacity: 1 }).addTo(markerLayer)
+                 .bindPopup(`Waypoint: ${coords[i].name} (${pathIds[i]})`);
+            }
+        }
+
+        function displayTrafficState(trafficState) {
+            let html = '<p><strong>Current Edge Weights (min):</strong></p>';
+            let list = Object.entries(trafficState).map(([edge, weight]) => {
+                const [n1, n2] = edge.split('-');
+                return `<li>${n1} &rarr; ${n2}: <span style="font-weight:bold; color: ${weight > 10 ? 'red' : 'green'};">${weight.toFixed(1)}</span> min</li>`;
+            }).join('');
+            resultsDiv.innerHTML += `<div class="traffic-state"><ul>${list}</ul></div>`;
+        }
+
+        // --- Main Logic Functions ---
+
+        async function findRoute() {
+            const start = document.getElementById('startNodeInput').value.toUpperCase().trim();
+            const end = document.getElementById('endNodeInput').value.toUpperCase().trim();
+            
+            if (!start || !end) {
+                resultsDiv.innerHTML = `<p style="color:red;">🚨 Please enter both a Start and End Node ID (e.g., A and Z).</p>`;
+                return;
+            }
+
+            // FIX: Replaced var_primary_color with the defined JS constant primaryColor
+            resultsDiv.innerHTML = `<p style="color:${primaryColor}">🔍 Calculating optimal route...</p>`;
+
+            try {
+                const response = await fetch(`${API_URL}/optimize-route`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ start, end })
+                });
+
+                const data = await response.json();
+
+                if (data.success) {
+                    resultsDiv.innerHTML = `
+                        <h2>✅ New Optimal Route Found!</h2>
+                        <div class="route-info">
+                            <p><strong>Total Time:</strong> <span style="font-size:1.2em; color:var(--primary-color);">${data.distance_minutes} minutes</span></p>
+                            <p><strong>Route Path:</strong> <span class="route-path">${data.path_ids.join(' &rarr; ')}</span></p>
+                        </div>
+                    `;
+                    drawRouteOnMap(data.route_coords, data.path_ids);
+                    displayTrafficState(data.traffic_state);
+
+                } else {
+                    resultsDiv.innerHTML = `<div class="result error"><p>🚨 Error: ${data.message || 'Could not find a path.'}</p></div>`;
+                }
+
+            } catch (error) {
+                resultsDiv.innerHTML = `<p style="color:red;">❌ Connection Error: Ensure the Python Flask server is running on ${API_URL}.</p>`;
+                console.error('Fetch Error:', error);
+            }
+        }
+
+        async function simulateTraffic(type) {
+            resultsDiv.innerHTML = `<p style="color:blue;">⏱️ Sending real-time traffic update request (${type})...</p>`;
+
+            try {
+                const response = await fetch(`${API_URL}/update-traffic`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ type })
+                });
+
+                const data = await response.json();
+
+                if (data.success) {
+                    // FIX: Replaced var_secondary_color with the defined JS constant secondaryColor
+                    resultsDiv.innerHTML = `<p style="color:${secondaryColor}">✅ Traffic update successful: ${data.message}.</p><p><strong>Click 'Find Optimal Route' to recalculate based on new conditions!</strong></p>`;
+                } else {
+                    resultsDiv.innerHTML = `<p style="color:red;">Failed to update traffic: ${data.message}</p>`;
+                }
+
+            } catch (error) {
+                resultsDiv.innerHTML = `<p style="color:red;">❌ Connection Error during traffic update.</p>`;
+                console.error('Traffic Update Error:', error);
+            }
+        }
+
+        // --- Initialization on Load ---
+        document.addEventListener('DOMContentLoaded', () => {
+            initMap();
+            fetchNodes(); 
+        });
+    </script>
+</body>
+</html>
